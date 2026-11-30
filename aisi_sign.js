@@ -1,0 +1,307 @@
+/**
+ * 爱思助手全能版 · CK 自动抓取 + 每日签到 (Loon / Node.js)
+ * ------------------------------------------------------------------
+ * 逻辑：
+ *   1. App 打开 / 进入签到页时，rewrite 自动抓 CK（token + body）
+ *   2. 已有可用 CK：直接签到，不重复抓取
+ *   3. 抓取失败 / CK 为空 / CK 失效：跳过签到，明确通知，不反复重试
+ *   4. CK 失效后进入 6 小时冷却，期间定时任务不再尝试签到
+ *
+ * Loon 配置（必须复制到 Loon 配置里，JS 本身不会自动注册规则）：
+ * ------------------------------------------------------------------
+ * [Script]
+ * http-request ^https?:\/\/usercenter2\.i4\.cn\/(saveMemberSign|getSignInPageInfo|getuserscore)\.xhtml script-path=aisi_sign.js, requires-body=true, timeout=20, tag=爱思CK抓取1
+ * http-request ^https?:\/\/(pub-conf-m|list-app-m)\.i4\.cn\/(checkclient|getAppList)\.xhtml script-path=aisi_sign.js, requires-body=true, timeout=20, tag=爱思CK抓取2
+ *
+ * [MITM]
+ * hostname = usercenter2.i4.cn, usercenter.i4.cn, pub-conf-m.i4.cn, list-app-m.i4.cn
+ * ------------------------------------------------------------------
+ * 上面的 script-path 也可换成远程 HTTPS URL。签到时间由 Loon 配置里的
+ * cron 规则决定（见 loon_aisi_sign.conf），本脚本不再做时间判断。
+ * 本地测试：node aisi_sign.js
+ * 上传版已清空内嵌 CK；首次打开爱思助手 App 或签到页会自动抓取 CK。
+ * 仍不要在本脚本里写死任何 token/body 凭证。
+ */
+'use strict';
+
+const SIGN_URL = 'https://usercenter2.i4.cn/saveMemberSign.xhtml';
+const INFO_URL = 'https://usercenter2.i4.cn/getSignInPageInfo.xhtml';
+const STORE_KEY = 'aisi_sign_session_v2';
+const NOTIFY_KEY = 'aisi_sign_notify_state';
+const COOLDOWN_MS = 6 * 60 * 60 * 1000;
+const CAPTURE_PATTERNS = /saveMemberSign\.xhtml|getSignInPageInfo\.xhtml|getuserscore\.xhtml|checkclient\.xhtml|getAppList\.xhtml/;
+const EMBEDDED_SESSION = {
+  url: SIGN_URL,
+  body: '',
+  token: '',
+  capturedAt: '',
+  status: 'ok'
+};
+
+const IS_LOON = typeof $loon !== 'undefined' || typeof $persistentStore !== 'undefined';
+const IS_NODE = typeof module !== 'undefined' && !!module.exports && typeof process !== 'undefined';
+let fs = null, path = null;
+if (IS_NODE) { fs = require('fs'); path = require('path'); }
+function fileFor(key) {
+  return path.join(__dirname, key === STORE_KEY ? 'aisi_sign.session.json' : 'aisi_sign.notify.json');
+}
+function now() { return Date.now(); }
+
+function log(...args) { console.log('[爱思签到]', ...args); }
+
+function notify(title, subtitle, detail) {
+  log(title, subtitle, detail);
+  if (IS_LOON && typeof $notification !== 'undefined') {
+    try { $notification.post(title, subtitle, detail); } catch (e) { log('通知发送失败', e); }
+  }
+}
+
+function notifyThrottled(key, subtitle, detail, minutes) {
+  let state = {};
+  try { state = JSON.parse(storeRead(NOTIFY_KEY) || '{}') || {}; } catch (e) { state = {}; }
+  const last = state[key] || 0;
+  if (now() - last < minutes * 60 * 1000) { log('通知节流，跳过:', key); return; }
+  state[key] = now();
+  storeWrite(NOTIFY_KEY, JSON.stringify(state));
+  notify('爱思助手签到', subtitle, detail);
+}
+
+function storeRead(key) {
+  if (IS_LOON && typeof $persistentStore !== 'undefined') {
+    try { return $persistentStore.read(key); } catch (e) { log('读取存储失败', key, e); }
+    return null;
+  }
+  if (IS_NODE) {
+    try { return fs.readFileSync(fileFor(key), 'utf8'); } catch (e) { return null; }
+  }
+  return null;
+}
+
+function storeWrite(key, value) {
+  if (IS_LOON && typeof $persistentStore !== 'undefined') {
+    return !!$persistentStore.write(value, key);
+  }
+  if (IS_NODE) {
+    try { fs.writeFileSync(fileFor(key), value, 'utf8'); return true; }
+    catch (e) { log('写入存储失败', e); return false; }
+  }
+  return false;
+}
+
+function loadStoredState() {
+  const raw = storeRead(STORE_KEY);
+  if (!raw) return null;
+  try {
+    const s = JSON.parse(raw);
+    return (s && s.body && s.token) ? s : null;
+  } catch (e) { log('CK 解析失败', e); return null; }
+}
+
+function loadState() {
+  const s = loadStoredState();
+  if (s) {
+    log('使用已保存 CK，抓取时间:', s.capturedAt || '未知', '状态:', s.status || 'unknown');
+    return s;
+  }
+  log('使用 HAR 内置 CK，抓取时间:', EMBEDDED_SESSION.capturedAt);
+  return JSON.parse(JSON.stringify(EMBEDDED_SESSION));
+}
+
+function saveState(s) { return storeWrite(STORE_KEY, JSON.stringify(s)); }
+
+function ckEmpty(s) { return !s || !s.body || !s.token; }
+function ckCooling(s) {
+  return !!(s && s.status === 'invalid' && s.invalidUntil && now() < s.invalidUntil);
+}
+function markInvalid(s, reason) {
+  s.status = 'invalid';
+  s.invalidUntil = now() + COOLDOWN_MS;
+  s.lastError = reason;
+  saveState(s);
+  log('CK 标记为失效，冷却 6 小时:', reason);
+}
+function markOk(s) {
+  s.status = 'ok';
+  delete s.invalidUntil;
+  delete s.lastError;
+  saveState(s);
+}
+
+function parseResponse(data) {
+  if (!data) return null;
+  const text = String(data).trim();
+  try { return JSON.parse(text); } catch (e) {}
+  if (typeof Buffer !== 'undefined') {
+    try { return JSON.parse(Buffer.from(text, 'base64').toString('utf8')); } catch (e) {}
+  }
+  if (typeof atob === 'function') {
+    try { return JSON.parse(atob(text)); } catch (e) {}
+  }
+  return null;
+}
+
+function httpPost(session, callback) {
+  const headers = {
+    'Host': 'usercenter2.i4.cn',
+    'Content-Type': 'application/x-www-form-urlencoded',
+    'Accept': '*/*',
+    'Accept-Language': 'zh-CN,zh-Hans;q=0.9',
+    'User-Agent': '%E5%85%A8%E8%83%BD%E7%89%88/3 CFNetwork/3896.100.1.2.1 Darwin/27.0.0',
+    'X-Asi-Internal': '1',
+    'token': session.token
+  };
+  const url = session.url || SIGN_URL;
+  if (IS_LOON) {
+    $httpClient.post({ url: url, headers: headers, body: session.body },
+      (err, resp, data) => callback(err, resp, data));
+    return;
+  }
+  if (IS_NODE) {
+    const https = require('https');
+    const u = new URL(url);
+    const buf = Buffer.from(session.body, 'utf8');
+    const req = https.request({
+      hostname: u.hostname, path: u.pathname + u.search, method: 'POST',
+      headers: Object.assign({}, headers, { 'Content-Length': buf.length })
+    }, res => {
+      const chunks = [];
+      res.on('data', c => chunks.push(c));
+      res.on('end', () => callback(null, { statusCode: res.statusCode, headers: res.headers },
+        Buffer.concat(chunks).toString('utf8')));
+    });
+    req.on('error', e => callback(e, null, null));
+    req.write(buf);
+    req.end();
+    return;
+  }
+  callback(new Error('当前环境不支持发起请求'), null, null);
+}
+
+function finish() { if (IS_LOON && typeof $done !== 'undefined') $done(); }
+
+// 签到：先查状态，再决定签到；空 CK / 失效冷却期直接跳过
+function doSign() {
+  const s = loadState();
+  if (ckEmpty(s)) {
+    notify('爱思助手签到', '签到跳过', 'CK 为空，已跳过签到；请打开爱思助手 App 或签到页自动抓取 CK');
+    finish();
+    return;
+  }
+  if (ckCooling(s)) {
+    const mins = Math.ceil((s.invalidUntil - now()) / 60000);
+    notify('爱思助手签到', '签到跳过',
+      'CK 已失效，冷却中（约 ' + mins + ' 分钟），已跳过签到；请重新打开 App 抓取 CK');
+    finish();
+    return;
+  }
+  log('开始签到，CK 抓取时间:', s.capturedAt || '未知');
+
+  let todaySigned = null;
+  let currentScore = null;
+  httpPost({ url: INFO_URL, body: s.body, token: s.token }, (err1, resp1, data1) => {
+    if (err1) {
+      log('签到状态查询失败，继续尝试签到:', err1);
+    } else {
+      const info = parseResponse(data1);
+      if (!info || info.code !== 0) {
+        log('签到状态查询异常，继续尝试签到:', String(data1).slice(0, 200));
+      } else {
+        const infoData = info.data || {};
+        currentScore = (infoData.scoredata || {}).score || null;
+        const list = infoData.signin || [];
+        for (let i = 0; i < list.length; i++) {
+          if (list[i].today) { todaySigned = true; break; }
+        }
+        if (todaySigned === null) todaySigned = false;
+      }
+    }
+
+    if (todaySigned === true) {
+      markOk(s);
+      notify('爱思助手签到', '今日已签到',
+        '今日已签到，无新增积分；当前总积分 ' + (currentScore === null ? '未知' : currentScore));
+      finish();
+      return;
+    }
+
+    httpPost(s, (err, resp, data) => {
+      if (err) {
+        notify('爱思助手签到', '签到失败', '网络请求异常：' + String(err));
+        finish();
+        return;
+      }
+      log('HTTP', resp && resp.statusCode, '响应:', String(data).slice(0, 500));
+      const res = parseResponse(data);
+      if (!res) {
+        notify('爱思助手签到', '签到失败', '接口响应解析失败：' + String(data).slice(0, 120));
+        finish();
+        return;
+      }
+      const d = res.data || {};
+      if (res.code === 0) {
+        markOk(s);
+        notify('爱思助手签到', '签到成功',
+          '本次获得积分 ' + (d.score || 0) + '；当前总积分 ' + (d.totalscore || 0));
+      } else if (res.code === 2) {
+        markInvalid(s, '接口返回 code=2，且状态查询显示今日未签到');
+        notify('爱思助手签到', '签到失败',
+          'CK 已过期或无效（接口返回 code=2，但状态查询显示今日未签到）；请重新抓包更新 CK');
+      } else if (res.code === 1) {
+        markInvalid(s, '参数异常：' + (res.message || ''));
+        notify('爱思助手签到', '签到失败',
+          '参数异常：' + (res.message || 'body 已损坏，请重新抓包'));
+      } else {
+        notify('爱思助手签到', '签到失败',
+          '接口返回 code=' + res.code + '，原因：' + (res.message || '未知'));
+      }
+      finish();
+    });
+  });
+}
+
+// App 打开 / 签到页请求：自动抓 CK；已有可用 CK 则直接签到
+function captureSession() {
+  const headers = $request.headers || {};
+  const internal = Object.keys(headers).some(k => k.toLowerCase() === 'x-asi-internal');
+  if (internal) { log('内部请求，跳过抓取'); finish(); return; }
+  const url = $request.url || '';
+  if (!CAPTURE_PATTERNS.test(url)) { finish(); return; }
+
+  const body = typeof $request.body === 'string' ? $request.body : JSON.stringify($request.body || {});
+  let token = '';
+  Object.keys(headers).forEach(k => { if (k.toLowerCase() === 'token') token = headers[k]; });
+
+  if (!body || !token) {
+    notifyThrottled('capture_empty', 'CK 抓取失败',
+      '请求中缺少 token 或 body，已跳过签到；请打开爱思助手签到页重试', 30);
+    finish();
+    return;
+  }
+
+  const current = loadStoredState();
+  if (!ckEmpty(current) && !ckCooling(current)) {
+    log('已有可用 CK，不重复抓取，直接签到');
+    notifyThrottled('reuse_ck', '复用 CK', '已有 CK，直接签到，无需重复抓取', 10);
+    doSign();
+    return;
+  }
+
+  const captured = {
+    url: SIGN_URL, body: body, token: token,
+    capturedAt: new Date().toISOString(), status: 'ok'
+  };
+  if (!saveState(captured)) {
+    notifyThrottled('capture_save_fail', 'CK 抓取失败',
+      '已抓到 CK 但保存失败，已跳过签到；请检查 Loon 持久化存储权限', 30);
+    finish();
+    return;
+  }
+  notifyThrottled('capture_ok', 'CK 已抓取', '已获取新 CK，正在自动签到', 10);
+  doSign();
+}
+
+if (typeof $request !== 'undefined' && $request) {
+  captureSession();
+} else {
+  doSign();
+}
