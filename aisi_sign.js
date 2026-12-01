@@ -178,7 +178,12 @@ function httpPost(session, callback) {
   callback(new Error('当前环境不支持发起请求'), null, null);
 }
 
-function finish() { if (IS_LOON && typeof $done !== 'undefined') $done(); }
+function finish() {
+  if (!IS_LOON || typeof $done === 'undefined') return;
+  // Loon 中 $done() 会断开请求；$done({}) 才表示放行原始请求
+  if (typeof $request !== 'undefined' && $request) $done({});
+  else $done();
+}
 
 // 签到：先查状态，再决定签到；空 CK / 失效冷却期直接跳过
 function doSign() {
