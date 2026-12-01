@@ -10,7 +10,7 @@
   python aisi_sign.py --force                  # 忽略失效冷却期强制签到
 日志：同目录 aisi_sign.log
 CK 状态：同目录 aisi_sign.session.json（含 status / invalidUntil）
-上传版已清空内嵌 CK；首次打开爱思助手 App 或签到页会自动抓取 CK。
+上传版已清空内嵌 CK；需在 App 内点一次「签到」才会抓取 CK。
 注意：不要把 token/body 凭证写进本文件。
 """
 import argparse
@@ -55,8 +55,9 @@ def load_state():
             with open(SESSION_FILE, encoding="utf-8") as f:
                 s = json.load(f)
             if s.get("body") and s.get("token"):
-                log("使用已保存 CK，抓取时间: %s，状态: %s" %
-                    (s.get("capturedAt", "未知"), s.get("status", "unknown")))
+                log("使用已保存 CK，抓取时间: %s，状态: %s，来源: %s" %
+                    (s.get("capturedAt", "未知"), s.get("status", "unknown"),
+                     s.get("capturedFrom", "未知")))
                 return s
         except Exception as e:
             log("CK 文件读取失败，改用内置 CK: %s" % e)
@@ -111,29 +112,42 @@ def decode_post_text(entry):
 def import_har(path):
     with open(path, encoding="utf-8") as f:
         har = json.load(f)
+    candidates = []
     for entry in har.get("log", {}).get("entries", []):
         url = entry["request"]["url"]
         if "i4.cn" not in url:
             continue
         body = decode_post_text(entry)
+        if not body.startswith("json="):
+            continue
         token = ""
         for h in entry["request"].get("headers", []):
             if h["name"].lower() == "token":
                 token = h["value"]
                 break
-        if not body or not token:
+        if not token:
             continue
-        save_state({
-            "url": SIGN_URL,
-            "body": body,
-            "token": token,
-            "capturedAt": entry.get("startedDateTime", datetime.now().isoformat()),
-            "status": "ok",
-        })
-        log("CK 抓取成功（来源: %s），可直接签到" % url)
-        return True
-    log("CK 抓取失败：HAR 中未找到带 token 的 i4.cn 请求；请打开爱思助手签到页重新抓包")
-    return False
+        candidates.append((url, body, token,
+                           entry.get("startedDateTime") or datetime.now().isoformat()))
+    if not candidates:
+        log("CK 抓取失败：HAR 中未找到带 token 且 body 为 json= 的 i4.cn 请求；请在 App 内点一次签到后重新抓包")
+        return False
+    sign_candidates = [c for c in candidates if "saveMemberSign.xhtml" in c[0]]
+    if sign_candidates:
+        url, body, token, ts = sign_candidates[0]
+    else:
+        url, body, token, ts = candidates[0]
+        log("警告：HAR 中未找到 saveMemberSign 签到请求，以下 CK 来自 %s，可能签到失败；请在 App 内点一次签到后重新抓包" % url)
+    save_state({
+        "url": SIGN_URL,
+        "body": body,
+        "token": token,
+        "capturedAt": ts,
+        "capturedFrom": url,
+        "status": "ok",
+    })
+    log("CK 抓取成功（来源: %s），可直接签到" % url)
+    return True
 
 
 def parse_response(data):
@@ -178,7 +192,8 @@ def sign(force=False):
         left = int((s["invalidUntil"] - time.time()) / 60) + 1
         log("签到跳过：CK 已失效，冷却中（约 %d 分钟）；请重新打开 App 抓取 CK，或用 --force 强制重试" % left)
         return True
-    log("开始签到，CK 抓取时间: %s" % s.get("capturedAt", "未知"))
+    log("开始签到，CK 抓取时间: %s，来源: %s" %
+        (s.get("capturedAt", "未知"), s.get("capturedFrom", "未知")))
 
     today_signed = None
     current_score = None
@@ -225,7 +240,8 @@ def sign(force=False):
         return True
     if code == 2:
         mark_invalid(s, "接口返回 code=2，且状态查询显示今日未签到")
-        log("签到失败：CK 已过期或无效（接口返回 code=2，但状态查询显示今日未签到）；请重新抓包更新 CK")
+        log("签到失败：CK 已过期或无效（code=2，状态查询显示今日未签到；CK 来源: %s）；请在 App 内点一次签到后重新抓包" %
+            s.get("capturedFrom", "未知"))
         return False
     if code == 1:
         mark_invalid(s, "参数异常：%s" % (res.get("message") or ""))
@@ -253,6 +269,7 @@ def main():
         s = load_state()
         log("CK 状态: %s" % ("空" if ck_empty(s) else s.get("status", "unknown")))
         log("抓取时间: %s" % s.get("capturedAt"))
+        log("CK 来源: %s" % s.get("capturedFrom", "未知"))
         log("body 长度: %d, token 长度: %d" % (len(s.get("body", "")), len(s.get("token", ""))))
         if ck_cooling(s):
             log("冷却剩余: %d 分钟" % (int((s["invalidUntil"] - time.time()) / 60) + 1))
