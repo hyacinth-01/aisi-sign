@@ -5,7 +5,7 @@
  *   1. App 内点一次「签到」触发 saveMemberSign 请求时自动抓 CK（token + body）
  *   2. 已有 CK 可用时仅用于定时签到；App 内真实签到请求会刷新 CK
  *   3. 抓取失败 / CK 为空 / CK 失效：跳过签到，明确通知，不反复重试
- *   4. CK 失效后进入 6 小时冷却，期间定时任务不再尝试签到
+ *   4. CK 失效后不设冷却，可立即重新抓取/重试（便于测试）
  *
  * Loon 配置（必须复制到 Loon 配置里，JS 本身不会自动注册规则）：
  * ------------------------------------------------------------------
@@ -28,7 +28,7 @@ const SIGN_URL = 'https://usercenter2.i4.cn/saveMemberSign.xhtml';
 const INFO_URL = 'https://usercenter2.i4.cn/getSignInPageInfo.xhtml';
 const STORE_KEY = 'aisi_sign_session_v2';
 const NOTIFY_KEY = 'aisi_sign_notify_state';
-const COOLDOWN_MS = 6 * 60 * 60 * 1000;
+const COOLDOWN_MS = 0; // 已关闭冷却：失效后立即允许重试
 const SIGN_CAPTURE_RE = /saveMemberSign\.xhtml/i;
 const TOKEN_CAPTURE_RE = /saveMemberSign\.xhtml|getSignInPageInfo\.xhtml|getuserscore\.xhtml|checkclient\.xhtml|getAppList\.xhtml/i;
 const EMBEDDED_SESSION = {
@@ -111,15 +111,12 @@ function loadState() {
 function saveState(s) { return storeWrite(STORE_KEY, JSON.stringify(s)); }
 
 function ckEmpty(s) { return !s || !s.body || !s.token; }
-function ckCooling(s) {
-  return !!(s && s.status === 'invalid' && s.invalidUntil && now() < s.invalidUntil);
-}
+function ckCooling(s) { return false; } // 冷却已关闭，始终允许重试
 function markInvalid(s, reason) {
   s.status = 'invalid';
-  s.invalidUntil = now() + COOLDOWN_MS;
   s.lastError = reason;
   saveState(s);
-  log('CK 标记为失效，冷却 6 小时:', reason);
+  log('CK 标记为失效（无冷却，可立即重试）:', reason);
 }
 function markOk(s) {
   s.status = 'ok';
@@ -185,18 +182,11 @@ function finish() {
   else $done();
 }
 
-// 签到：先查状态，再决定签到；空 CK / 失效冷却期直接跳过
+// 签到：先查状态，再决定签到；空 CK 直接跳过（已无冷却）
 function doSign() {
   const s = loadState();
   if (ckEmpty(s)) {
     notify('爱思助手签到', '签到跳过', 'CK 为空，已跳过签到；请在爱思助手 App 内点一次签到以抓取 CK');
-    finish();
-    return;
-  }
-  if (ckCooling(s)) {
-    const mins = Math.ceil((s.invalidUntil - now()) / 60000);
-    notify('爱思助手签到', '签到跳过',
-      'CK 已失效，冷却中（约 ' + mins + ' 分钟），已跳过签到；请在 App 内点一次签到刷新 CK');
     finish();
     return;
   }

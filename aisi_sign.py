@@ -7,9 +7,9 @@
   python aisi_sign.py --import-har X.har       # 从 Loon HAR 抓取 CK 并保存
   python aisi_sign.py --show                   # 查看当前 CK 状态
   python aisi_sign.py --reset                  # 清除 CK 失效标记，立即重试
-  python aisi_sign.py --force                  # 忽略失效冷却期强制签到
+  python aisi_sign.py --force                  # 兼容旧参数（已无冷却，无需使用）
 日志：同目录 aisi_sign.log
-CK 状态：同目录 aisi_sign.session.json（含 status / invalidUntil）
+CK 状态：同目录 aisi_sign.session.json（含 status / lastError，无冷却）
 上传版已清空内嵌 CK；需在 App 内点一次「签到」才会抓取 CK。
 注意：不要把 token/body 凭证写进本文件。
 """
@@ -28,7 +28,7 @@ SIGN_URL = "https://usercenter2.i4.cn/saveMemberSign.xhtml"
 INFO_URL = "https://usercenter2.i4.cn/getSignInPageInfo.xhtml"
 SESSION_FILE = os.path.join(BASE_DIR, "aisi_sign.session.json")
 LOG_FILE = os.path.join(BASE_DIR, "aisi_sign.log")
-COOLDOWN_SECONDS = 6 * 60 * 60
+COOLDOWN_SECONDS = 0  # 已关闭冷却，失效后立即允许重试
 
 EMBEDDED_SESSION = {
     "url": SIGN_URL,
@@ -76,16 +76,14 @@ def ck_empty(s):
 
 
 def ck_cooling(s):
-    until = s.get("invalidUntil") or 0
-    return s.get("status") == "invalid" and until > time.time()
+    return False  # 冷却已关闭，始终允许重试
 
 
 def mark_invalid(s, reason):
     s["status"] = "invalid"
-    s["invalidUntil"] = time.time() + COOLDOWN_SECONDS
     s["lastError"] = reason
     save_state(s)
-    log("CK 标记为失效，冷却 6 小时: %s" % reason)
+    log("CK 标记为失效（无冷却，可立即重试）: %s" % reason)
 
 
 def mark_ok(s):
@@ -188,10 +186,6 @@ def sign(force=False):
     if ck_empty(s):
         log("签到跳过：CK 为空；请打开爱思助手 App 或签到页自动抓取 CK")
         return True
-    if ck_cooling(s) and not force:
-        left = int((s["invalidUntil"] - time.time()) / 60) + 1
-        log("签到跳过：CK 已失效，冷却中（约 %d 分钟）；请重新打开 App 抓取 CK，或用 --force 强制重试" % left)
-        return True
     log("开始签到，CK 抓取时间: %s，来源: %s" %
         (s.get("capturedAt", "未知"), s.get("capturedFrom", "未知")))
 
@@ -256,7 +250,7 @@ def main():
     parser.add_argument("--import-har", metavar="PATH", help="从 HAR 抓取 CK 并保存")
     parser.add_argument("--show", action="store_true", help="显示当前 CK 状态")
     parser.add_argument("--reset", action="store_true", help="清除 CK 失效标记")
-    parser.add_argument("--force", action="store_true", help="忽略失效冷却期强制签到")
+    parser.add_argument("--force", action="store_true", help="兼容旧参数（已无冷却）")
     args = parser.parse_args()
     if args.import_har:
         sys.exit(0 if import_har(args.import_har) else 1)
@@ -271,8 +265,6 @@ def main():
         log("抓取时间: %s" % s.get("capturedAt"))
         log("CK 来源: %s" % s.get("capturedFrom", "未知"))
         log("body 长度: %d, token 长度: %d" % (len(s.get("body", "")), len(s.get("token", ""))))
-        if ck_cooling(s):
-            log("冷却剩余: %d 分钟" % (int((s["invalidUntil"] - time.time()) / 60) + 1))
         if s.get("lastError"):
             log("上次错误: %s" % s["lastError"])
         sys.exit(0)
