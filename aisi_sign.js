@@ -261,6 +261,9 @@ function captureSession() {
 
   if (!isSign) {
     log('非签到请求，不覆盖 CK:', url, 'tokenLen=', token.length, 'bodyLen=', body.length);
+    notify('爱思助手签到', 'CK 检测',
+      '检测到 ' + (url.split('/').pop() || '非签到接口') +
+      ' 请求（非签到接口），未覆盖 CK；请在 App 内点一次签到以抓取 CK（tokenLen=' + token.length + '）');
     finish();
     return;
   }
