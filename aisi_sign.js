@@ -27,7 +27,6 @@
 const SIGN_URL = 'https://usercenter2.i4.cn/saveMemberSign.xhtml';
 const INFO_URL = 'https://usercenter2.i4.cn/getSignInPageInfo.xhtml';
 const STORE_KEY = 'aisi_sign_session_v2';
-const NOTIFY_KEY = 'aisi_sign_notify_state';
 const COOLDOWN_MS = 0; // 已关闭冷却：失效后立即允许重试
 const SIGN_CAPTURE_RE = /saveMemberSign\.xhtml/i;
 const TOKEN_CAPTURE_RE = /saveMemberSign\.xhtml|getSignInPageInfo\.xhtml|getuserscore\.xhtml|checkclient\.xhtml|getAppList\.xhtml/i;
@@ -44,7 +43,7 @@ const IS_NODE = typeof module !== 'undefined' && !!module.exports && typeof proc
 let fs = null, path = null;
 if (IS_NODE) { fs = require('fs'); path = require('path'); }
 function fileFor(key) {
-  return path.join(__dirname, key === STORE_KEY ? 'aisi_sign.session.json' : 'aisi_sign.notify.json');
+  return path.join(__dirname, 'aisi_sign.session.json');
 }
 function now() { return Date.now(); }
 
@@ -55,16 +54,6 @@ function notify(title, subtitle, detail) {
   if (IS_LOON && typeof $notification !== 'undefined') {
     try { $notification.post(title, subtitle, detail); } catch (e) { log('通知发送失败', e); }
   }
-}
-
-function notifyThrottled(key, subtitle, detail, minutes) {
-  let state = {};
-  try { state = JSON.parse(storeRead(NOTIFY_KEY) || '{}') || {}; } catch (e) { state = {}; }
-  const last = state[key] || 0;
-  if (now() - last < minutes * 60 * 1000) { log('通知节流，跳过:', key); return; }
-  state[key] = now();
-  storeWrite(NOTIFY_KEY, JSON.stringify(state));
-  notify('爱思助手签到', subtitle, detail);
 }
 
 function storeRead(key) {
@@ -277,8 +266,8 @@ function captureSession() {
   }
 
   if (!token || !body || body.indexOf('json=') !== 0) {
-    notifyThrottled('capture_empty', 'CK 抓取失败',
-      '签到请求缺少有效 token/body（来源: saveMemberSign），已跳过签到', 30);
+    notify('爱思助手签到', 'CK 抓取失败',
+      '签到请求缺少有效 token/body（来源: saveMemberSign），已跳过签到');
     finish();
     return;
   }
@@ -289,13 +278,13 @@ function captureSession() {
     capturedAt: new Date().toISOString(), status: 'ok', capturedFrom: url
   };
   if (!saveState(captured)) {
-    notifyThrottled('capture_save_fail', 'CK 抓取失败',
-      '已抓到签到 CK 但保存失败，已跳过签到；请检查 Loon 持久化存储权限', 30);
+    notify('爱思助手签到', 'CK 抓取失败',
+      '已抓到签到 CK 但保存失败，已跳过签到；请检查 Loon 持久化存储权限');
     finish();
     return;
   }
-  notifyThrottled('capture_ok', 'CK 已抓取',
-    '已获取最新签到 CK（来源: saveMemberSign），正在自动签到', 10);
+  notify('爱思助手签到', 'CK 已抓取',
+    '已获取最新签到 CK（来源: saveMemberSign），正在自动签到');
   doSign();
 }
 
