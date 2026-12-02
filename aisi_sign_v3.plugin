@@ -1,14 +1,14 @@
-#!name=爱思助手签到
-#!desc=爱思助手全能版 CK 自动抓取与每日签到（每天 10:30）
+#!name=爱思助手签到 V4（自动升级）
+#!desc=爱思助手全能版 CK 自动抓取与每日签到（打开 App 自动刷新 token）
 #!author=hyacinth-01
 #!homepage=https://github.com/hyacinth-01/aisi-sign
 #!icon=https://raw.githubusercontent.com/fmz200/wool_scripts/main/icons/gif/naisi-01.gif
-#!raw-url=https://raw.githubusercontent.com/hyacinth-01/aisi-sign/main/aisi_sign_v3.plugin?v=20261201g
+#!raw-url=https://raw.githubusercontent.com/hyacinth-01/aisi-sign/main/aisi_sign_v4.plugin?v=20261202a
 
 [Script]
-http-request ^https?:\/\/usercenter2\.i4\.cn\/(saveMemberSign|getSignInPageInfo|getuserscore)\.xhtml script-path=https://raw.githubusercontent.com/hyacinth-01/aisi-sign/2c618dad5f9bfad5e88b8815fe186be30105a726/aisi_sign_v3.js, requires-body=true, timeout=20, tag=爱思CK抓取1
-http-request ^https?:\/\/(pub-conf-m|list-app-m)\.i4\.cn\/(checkclient|getAppList)\.xhtml script-path=https://raw.githubusercontent.com/hyacinth-01/aisi-sign/2c618dad5f9bfad5e88b8815fe186be30105a726/aisi_sign_v3.js, requires-body=true, timeout=20, tag=爱思CK抓取2
-cron "0 30 10 * * *" script-path=https://raw.githubusercontent.com/hyacinth-01/aisi-sign/2c618dad5f9bfad5e88b8815fe186be30105a726/aisi_sign_v3.js, timeout=60, tag=爱思助手签到
+http-request ^https?:\/\/usercenter2\.i4\.cn\/(saveMemberSign|getSignInPageInfo|getuserscore)\.xhtml script-path=https://raw.githubusercontent.com/hyacinth-01/aisi-sign/b7d153bc7dd8f9c0f1a82bf5565d5163ee1ca867/aisi_sign_v4.js, requires-body=true, timeout=20, tag=爱思CK抓取1
+http-request ^https?:\/\/(pub-conf-m|list-app-m)\.i4\.cn\/(checkclient|getAppList)\.xhtml script-path=https://raw.githubusercontent.com/hyacinth-01/aisi-sign/b7d153bc7dd8f9c0f1a82bf5565d5163ee1ca867/aisi_sign_v4.js, requires-body=true, timeout=20, tag=爱思CK抓取2
+cron "0 30 10 * * *" script-path=https://raw.githubusercontent.com/hyacinth-01/aisi-sign/b7d153bc7dd8f9c0f1a82bf5565d5163ee1ca867/aisi_sign_v4.js, timeout=60, tag=爱思助手签到
 
 [MITM]
 hostname = usercenter2.i4.cn, usercenter.i4.cn, pub-conf-m.i4.cn, list-app-m.i4.cn
