@@ -2,9 +2,9 @@
  * 爱思助手全能版 · CK 自动抓取 + 每日签到 (Loon / Node.js)
  * ------------------------------------------------------------------
  * 逻辑：
- *   1. App 打开时任意 i4.cn 请求（含 checkclient）都会刷新 token
- *   2. 只有 saveMemberSign 请求里的 body 才是签到参数，不会被普通请求覆盖
- *   3. 签到用「最新 token + 已保存的签到 body」，无需每天手动点签到
+ *   1. 只有 usercenter2.i4.cn 的请求（签到页/积分/签到）才会刷新 token
+ *   2. checkclient / getAppList 属于其他域名，仅诊断提示，不刷新签到 token
+ *   3. 只有 saveMemberSign 请求里的 body 才是签到参数，不会被普通请求覆盖
  *   4. 抓取失败 / body 缺失 / 签到失败：明确通知，不反复重试
  *
  * Loon 配置（必须复制到 Loon 配置里，JS 本身不会自动注册规则）：
@@ -29,7 +29,9 @@ const INFO_URL = 'https://usercenter2.i4.cn/getSignInPageInfo.xhtml';
 const STORE_KEY = 'aisi_sign_session_v2';
 const COOLDOWN_MS = 0; // 已关闭冷却：失效后立即允许重试
 const SIGN_CAPTURE_RE = /saveMemberSign\.xhtml/i;
-const TOKEN_CAPTURE_RE = /saveMemberSign\.xhtml|getSignInPageInfo\.xhtml|getuserscore\.xhtml|checkclient\.xhtml|getAppList\.xhtml/i;
+// 只有 usercenter2 的 token 才适用于签到接口；checkclient/getAppList 属于其他域名，不能复用
+const TOKEN_CAPTURE_RE = /^https?:\/\/usercenter2\.i4\.cn\/(saveMemberSign|getSignInPageInfo|getuserscore)\.xhtml/i;
+const DIAG_CAPTURE_RE = /checkclient\.xhtml|getAppList\.xhtml/i;
 const EMBEDDED_SESSION = {
   url: SIGN_URL,
   body: '',
@@ -75,7 +77,7 @@ function notifyDiag(endpoint, action) {
     ? '签到 body 已就绪（来源 saveMemberSign）'
     : '签到 body 缺失，请在 App 内点一次签到';
   const tokenDesc = (s && s.token)
-    ? 'token 已刷新，来源 ' + (s.tokenFrom || s.capturedFrom || '未知') +
+    ? '当前 token 来源 ' + (s.tokenFrom || s.capturedFrom || '未知') +
       '，时间 ' + (s.tokenUpdatedAt || s.capturedAt || '未知')
     : 'token 缺失';
   notify('爱思助手签到', '脚本运行中（每6小时汇报）',
@@ -289,13 +291,19 @@ function captureSession() {
   const internal = Object.keys(headers).some(k => k.toLowerCase() === 'x-asi-internal');
   if (internal) { log('内部请求，跳过抓取'); finish(); return; }
   const url = $request.url || '';
-  if (!TOKEN_CAPTURE_RE.test(url)) { finish(); return; }
+  const endpoint = url.split('/').pop() || 'i4.cn 接口';
+  if (!TOKEN_CAPTURE_RE.test(url)) {
+    if (DIAG_CAPTURE_RE.test(url)) {
+      notifyDiag(endpoint, '该接口属于其他域名，token 不用于签到；请在 App 内进入签到页/点签到刷新凭据。');
+    }
+    finish();
+    return;
+  }
 
   let token = '';
   Object.keys(headers).forEach(k => { if (k.toLowerCase() === 'token') token = headers[k]; });
   const body = typeof $request.body === 'string' ? $request.body : JSON.stringify($request.body || {});
   const isSign = SIGN_CAPTURE_RE.test(url);
-  const endpoint = url.split('/').pop() || 'i4.cn 接口';
 
   if (!token) {
     notifyDiag(endpoint, '本次请求未带 token，未刷新。');
