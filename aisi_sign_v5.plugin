@@ -1,0 +1,14 @@
+#!name=爱思助手签到 V5
+#!desc=爱思助手全能版 CK 自动抓取与每日签到（V5：仅 usercenter2 刷新 token）
+#!author=hyacinth-01
+#!homepage=https://github.com/hyacinth-01/aisi-sign
+#!icon=https://raw.githubusercontent.com/fmz200/wool_scripts/main/icons/gif/naisi-01.gif
+#!raw-url=https://raw.githubusercontent.com/hyacinth-01/aisi-sign/main/aisi_sign_v5.plugin?v=20261202b
+
+[Script]
+http-request ^https?:\/\/usercenter2\.i4\.cn\/(saveMemberSign|getSignInPageInfo|getuserscore)\.xhtml script-path=https://raw.githubusercontent.com/hyacinth-01/aisi-sign/b237e44872c8868084c2bc314c8498cbf373ab69/aisi_sign_v5.js, requires-body=true, timeout=20, tag=爱思CK抓取1
+http-request ^https?:\/\/(pub-conf-m|list-app-m)\.i4\.cn\/(checkclient|getAppList)\.xhtml script-path=https://raw.githubusercontent.com/hyacinth-01/aisi-sign/b237e44872c8868084c2bc314c8498cbf373ab69/aisi_sign_v5.js, requires-body=true, timeout=20, tag=爱思CK抓取2
+cron "0 30 10 * * *" script-path=https://raw.githubusercontent.com/hyacinth-01/aisi-sign/b237e44872c8868084c2bc314c8498cbf373ab69/aisi_sign_v5.js, timeout=60, tag=爱思助手签到
+
+[MITM]
+hostname = usercenter2.i4.cn, usercenter.i4.cn, pub-conf-m.i4.cn, list-app-m.i4.cn
