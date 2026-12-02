@@ -10,8 +10,7 @@
   python aisi_sign.py --force                  # 兼容旧参数（已无冷却，无需使用）
 日志：同目录 aisi_sign.log
 CK 状态：同目录 aisi_sign.session.json（含 status / lastError，无冷却）
-上传版已清空内嵌 CK；需在 App 内点一次「签到」才会抓取 CK。
-注意：不要把 token/body 凭证写进本文件。
+注意：body/token 属于账号凭证，请勿公开本文件。
 """
 import argparse
 import base64
@@ -32,9 +31,9 @@ COOLDOWN_SECONDS = 0  # 已关闭冷却，失效后立即允许重试
 
 EMBEDDED_SESSION = {
     "url": SIGN_URL,
-    "body": "",
-    "token": "",
-    "capturedAt": "",
+    "body": "json=DEGyvw/PKnPp%2B2VFrpQDXx%2B3ATeUH5HLBj2/EHwkJWvzvFPBINo%2B0UiioAZ7zyiGwaljA44Dt3URdyvMhmdxgBfBUhrYRR5TUKtwnx48QCCsbqRCNbOY/R%2BH8%2BUNpA4UF7pEwBHwQjwoJllS72nMujA9XFJ/eTHewnjgcosHAM16PY4koWzEWJheW83Q7Kop6y9Wm7W52C4nyl0CirEuKkb8pYAfBXhXXwRVLqo1yV9MbQvkp8dbcxaCmCjLCe6ygUEUmkspJKz85W4TvZS7JJq8JWuEJVHynNE%2BMMfO1j38N9IcYUNcd6AFVq1lClNTazbMKuFZTSTwHVOHCW5nj4nM7mgsL5qh6XGqiTBzfTkJQN35Z7WuufBSRUQf%2BSE5GMr1lle%2Bo%2BnFFyn52KpVoUnzbRaShAJEPkPC2M0ujota1oY85YoRaJZ9tikbLbLtdKgNq7pSso/xE4h58JRVtIw22McabMoX7T96jAwnip9NRad%2Bb9N5UzSHH%2Bh5RNKsSpUbguCEUTXYEFxX/zpjxH1nog2lT8HpxzZz1axnIWDVEBo2t%2BFG8EJJwYwfu60usg1aAKp5id5Qh6/lMAEaUkfvxULY96SUmaXEY/aGekKkcFip%2Bn8zvJB5P9s6FYZwtgHeo5Av9WVu7UElexULUdw7nFzV%2BZiIh9RD0nw3Y3scfTm9bfgEIXenUaXFykwNndQL%2B%2BjBWQI%2BNoJJeAndoqUDiD96NaroSZzgW%2ByFTDhpZVKXeD9isn0qB5nw0UENxnkMp5XucLAiIbg4rasqw8cNNMR2IsZqEX3PY5umD8LlP3fKN4NCpLpRERk7lBkCNES2/xtC9wTQjKyDOafgvABZFMJf9MEs/Ik3S9LScMhCY6ozc2b8qpGjrElrY4964ug%2Bry9gfkWYCboYtc/lNW52z%2BE84Q7OQSNyza8uC7xU9XrOv7J65gPQT%2BTvAHz5Rdf8P0d9rBHUcuoi%2BCf3tw3a7aoRq4LWTLq8NtI2%2BbktDKR9ncvIACsnelBjRpPTBNpYAr4NZ03BKRvaJ7zoaCPye1ZEvH3c8juKHK04NJ6d5m2cARimFem7Qjyf25vriWYdcv1kWnZmJlLqNkg50JrW0C8SchsQ7IMPOQig3C9bYq69w53QtKS0Mf5aBRBwTP7s3a2xFoOQVSWTDP8hePsQy688//7atmdYX%2BCUSsc=",
+    "token": "UvqnHManBrd8F4ecIVYS9E7SLvq7OWSBEdg9BxyxkBqOGuRLLOIKixNbukaGYEXY1/dcNrQcnbIgC%2Bf3Vo9zPVNkUYw4OsQODYJk/N7dL14lql1UXkigs4ZoKgOBxvPfUSSFXUWa6mC/8dGR4PoVPxQ6DSejvgQqzqQgWRyvxFVcfvjXWB4IhYubbrZemb9MiH6PFZ3ugSFeuJCySl08tnvRWOlW1CSVfKKc4LL9v7Xt3MvSAgTJCN%2Bj%2Bf90FpRoFTrQEdv/4tfzdA%2B7NA6WamCcOVJ3XMy%2BBialtxakxdki4abTWY/aY/ZiR%2B1jyjCVnjO8OGFBGMHPFRhfLNzQBm3DokehIrurXdWY79ObZDPIvn4ffdmbfbzavCowKsiTTkWKrYiLN0Et86C7vZwvieAkzk0j0cMcM3aWgdwmpkHvksBHzW2iXWn0khqRExuIwxcRFarz7Nkk0/dgbJCdNv1L0eTLOokoDv9Bk87iIIC7JzmyKwYewUzY0TTY1GnoGwk2h5yWAHDJNcN7LXiEi5exmjQbWPt2CEHyQ8U2E9ganQb2FThRHl5P/cUE4WFPiyQqDZPrBK1OleXaI02/F48Ev6lAxU1MDyYKvO%2BO2IqZp37YMNbMEwuSFRFRWbgZOfuJYTOxwZ24pPzEKsw7rikO%2BHptl1cUCYXaD0McYKUnIie8oF37nEvzY1agHw9ojf1jXHioRPq1DVkYB6gcdT9Ku7SVgIvzW2iAKLLCo7TucB5vY36VM%2Bz5laQWyDR2y4vkQqAmaNEsbBhA9EgzvPs33U09tJLP94eyKyVhn0zNQRzL5o9w3W9jFr1BU5bYqyfjRPJDIx1/6lJYoBJokSTnFcKE8/d6qIX%2Buc/y3zttrjjqWzX6idWnWulNJdoNQV4EtZmSAIqLewQACjCEne4thuy7%2B1GdOFpLbY/6327oeE7oGgUDsxZgQlQrh8cLPznBAWJPTGS5OjsBEsnGiHdn5GDx8qZzKWwk0m616Ld72g7xNrygOtFzzs4/0Ilv",
+    "capturedAt": "2026-11-21T12:23:11.215+08:00",
     "status": "ok",
 }
 
@@ -238,8 +237,12 @@ def sign(force=False):
             s.get("capturedFrom", "未知"))
         return False
     if code == 1:
-        mark_invalid(s, "参数异常：%s" % (res.get("message") or ""))
-        log("签到失败：参数异常：%s" % (res.get("message") or "body 已损坏，请重新抓包"))
+        msg = str(res.get("message") or "")
+        mark_invalid(s, "code=1：" + msg)
+        if any(k in msg for k in ("登录超时", "重新登录", "token", "登录")):
+            log("签到失败：CK 已过期（%s）；请重新抓包或在 App 内点一次签到" % msg)
+        else:
+            log("签到失败：参数异常：%s" % (msg or "body 已损坏，请重新抓包"))
         return False
     log("签到失败：接口返回 code=%s，原因：%s" % (code, res.get("message") or "未知"))
     return False
