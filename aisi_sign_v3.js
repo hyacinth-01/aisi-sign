@@ -2,10 +2,10 @@
  * 爱思助手全能版 · CK 自动抓取 + 每日签到 (Loon / Node.js)
  * ------------------------------------------------------------------
  * 逻辑：
- *   1. App 内点一次「签到」触发 saveMemberSign 请求时自动抓 CK（token + body）
- *   2. 已有 CK 可用时仅用于定时签到；App 内真实签到请求会刷新 CK
- *   3. 抓取失败 / CK 为空 / CK 失效：跳过签到，明确通知，不反复重试
- *   4. CK 失效后不设冷却，可立即重新抓取/重试（便于测试）
+ *   1. App 打开时任意 i4.cn 请求（含 checkclient）都会刷新 token
+ *   2. 只有 saveMemberSign 请求里的 body 才是签到参数，不会被普通请求覆盖
+ *   3. 签到用「最新 token + 已保存的签到 body」，无需每天手动点签到
+ *   4. 抓取失败 / body 缺失 / 签到失败：明确通知，不反复重试
  *
  * Loon 配置（必须复制到 Loon 配置里，JS 本身不会自动注册规则）：
  * ------------------------------------------------------------------
@@ -60,7 +60,7 @@ function notify(title, subtitle, detail) {
 // 关键动作（CK 抓取成功/失败、签到结果）不受此节流限制。
 const DIAG_KEY = 'aisi_sign_diag_v3';
 const DIAG_INTERVAL_MS = 6 * 60 * 60 * 1000;
-function notifyDiag(endpoint) {
+function notifyDiag(endpoint, action) {
   let state = {};
   try { state = JSON.parse(storeRead(DIAG_KEY) || '{}') || {}; } catch (e) { state = {}; }
   const last = state.last || 0;
@@ -71,11 +71,16 @@ function notifyDiag(endpoint) {
   state.last = now();
   storeWrite(DIAG_KEY, JSON.stringify(state));
   const s = loadStoredState();
-  const ckDesc = ckEmpty(s)
-    ? 'CK 状态：尚未抓取到 CK，请在 App 内点一次签到抓取'
-    : 'CK 状态：已就绪，来源 ' + (s.capturedFrom || '未知') + '，抓取时间 ' + (s.capturedAt || '未知');
+  const bodyDesc = (s && s.body)
+    ? '签到 body 已就绪（来源 saveMemberSign）'
+    : '签到 body 缺失，请在 App 内点一次签到';
+  const tokenDesc = (s && s.token)
+    ? 'token 已刷新，来源 ' + (s.tokenFrom || s.capturedFrom || '未知') +
+      '，时间 ' + (s.tokenUpdatedAt || s.capturedAt || '未知')
+    : 'token 缺失';
   notify('爱思助手签到', '脚本运行中（每6小时汇报）',
-    '最近检测到 ' + endpoint + ' 请求。' + ckDesc + '。本汇报每6小时一次，抓取/签到结果会即时通知。');
+    '最近检测到 ' + endpoint + ' 请求。' + bodyDesc + '；' + tokenDesc + '。' +
+    (action || '') + ' 本汇报每6小时一次，抓取/签到结果即时通知。');
 }
 
 function storeRead(key) {
@@ -112,7 +117,9 @@ function loadStoredState() {
 function loadState() {
   const s = loadStoredState();
   if (s) {
-    log('使用已保存 CK，抓取时间:', s.capturedAt || '未知', '状态:', s.status || 'unknown', '来源:', s.capturedFrom || '未知');
+    log('使用已保存 CK，body 抓取时间:', s.capturedAt || '未知',
+      'token 来源:', s.tokenFrom || s.capturedFrom || '未知',
+      'token 更新时间:', s.tokenUpdatedAt || '未知', '状态:', s.status || 'unknown');
     return s;
   }
   log('使用 HAR 内置 CK，抓取时间:', EMBEDDED_SESSION.capturedAt);
@@ -201,7 +208,9 @@ function doSign() {
     finish();
     return;
   }
-  log('开始签到，CK 抓取时间:', s.capturedAt || '未知', '来源:', s.capturedFrom || '未知');
+  log('开始签到，body 抓取时间:', s.capturedAt || '未知',
+    'token 来源:', s.tokenFrom || s.capturedFrom || '未知',
+    'token 更新时间:', s.tokenUpdatedAt || '未知');
 
   let todaySigned = null;
   let currentScore = null;
@@ -256,9 +265,15 @@ function doSign() {
           'CK 已过期或无效（code=2，状态查询显示今日未签到；CK 来源: ' +
           (s.capturedFrom || '未知') + '）；请在 App 内点一次签到后重新抓包');
       } else if (res.code === 1) {
-        markInvalid(s, '参数异常：' + (res.message || ''));
-        notify('爱思助手签到', '签到失败',
-          '参数异常：' + (res.message || 'body 已损坏，请重新抓包'));
+        const msg = String(res.message || '');
+        markInvalid(s, 'code=1：' + msg);
+        if (/登录超时|重新登录|token|登录/i.test(msg)) {
+          notify('爱思助手签到', '签到失败',
+            'CK 已过期（' + msg + '）；下次打开爱思助手会自动刷新 token，若仍失败请在 App 内点一次签到');
+        } else {
+          notify('爱思助手签到', '签到失败',
+            '参数异常：' + (msg || 'body 已损坏，请重新抓包'));
+        }
       } else {
         notify('爱思助手签到', '签到失败',
           '接口返回 code=' + res.code + '，原因：' + (res.message || '未知'));
@@ -268,7 +283,7 @@ function doSign() {
   });
 }
 
-// 只有 saveMemberSign 请求里的 body 才是签到参数；其他接口的 body 不能用来签到
+// 任意 i4.cn 请求刷新 token；只有 saveMemberSign 的 body 会覆盖签到 body
 function captureSession() {
   const headers = $request.headers || {};
   const internal = Object.keys(headers).some(k => k.toLowerCase() === 'x-asi-internal');
@@ -280,34 +295,65 @@ function captureSession() {
   Object.keys(headers).forEach(k => { if (k.toLowerCase() === 'token') token = headers[k]; });
   const body = typeof $request.body === 'string' ? $request.body : JSON.stringify($request.body || {});
   const isSign = SIGN_CAPTURE_RE.test(url);
+  const endpoint = url.split('/').pop() || 'i4.cn 接口';
+
+  if (!token) {
+    notifyDiag(endpoint, '本次请求未带 token，未刷新。');
+    finish();
+    return;
+  }
+
+  const current = loadStoredState() || JSON.parse(JSON.stringify(EMBEDDED_SESSION));
+  const hasBody = !!(current.body && current.body.indexOf('json=') === 0);
+  const wasInvalid = current.status === 'invalid';
 
   if (!isSign) {
-    log('非签到请求，不覆盖 CK:', url, 'tokenLen=', token.length, 'bodyLen=', body.length);
-    notifyDiag(url.split('/').pop() || '非签到接口');
+    // token 每次请求都是新密文，但内容同一份会话凭据，直接刷新即可
+    current.token = token;
+    current.tokenFrom = url;
+    current.tokenUpdatedAt = new Date().toISOString();
+    current.status = 'ok';
+    delete current.lastError;
+    if (!saveState(current)) {
+      notify('爱思助手签到', 'CK 抓取失败', '已抓到新 token 但保存失败，请检查 Loon 持久化存储权限');
+      finish();
+      return;
+    }
+    log('token 已刷新:', endpoint, 'tokenLen=', token.length, 'body 保留=', hasBody);
+    if (wasInvalid) {
+      notify('爱思助手签到', 'CK token 已刷新',
+        '检测到 ' + endpoint + '，已更新 token；下次签到将使用新凭证' +
+        (hasBody ? '' : '，但签到 body 仍缺失，请在 App 内点一次签到'));
+    } else {
+      notifyDiag(endpoint, 'token 已刷新，签到 body 未改动。' + (hasBody ? '' : '请在 App 内点一次签到补齐 body。'));
+    }
     finish();
     return;
   }
 
-  if (!token || !body || body.indexOf('json=') !== 0) {
+  if (!body || body.indexOf('json=') !== 0) {
     notify('爱思助手签到', 'CK 抓取失败',
-      '签到请求缺少有效 token/body（来源: saveMemberSign），已跳过签到');
+      '签到请求缺少有效 body（来源: saveMemberSign），已跳过签到');
     finish();
     return;
   }
 
-  // 拿到真正的签到请求时始终刷新：旧 CK 即使状态为 ok 也可能已过期
-  const captured = {
-    url: SIGN_URL, body: body, token: token,
-    capturedAt: new Date().toISOString(), status: 'ok', capturedFrom: url
-  };
-  if (!saveState(captured)) {
+  current.body = body;
+  current.token = token;
+  current.capturedAt = new Date().toISOString();
+  current.tokenUpdatedAt = current.capturedAt;
+  current.capturedFrom = url;
+  current.tokenFrom = url;
+  current.status = 'ok';
+  delete current.lastError;
+  if (!saveState(current)) {
     notify('爱思助手签到', 'CK 抓取失败',
       '已抓到签到 CK 但保存失败，已跳过签到；请检查 Loon 持久化存储权限');
     finish();
     return;
   }
   notify('爱思助手签到', 'CK 已抓取',
-    '已获取最新签到 CK（来源: saveMemberSign），正在自动签到');
+    '已获取最新签到 body 与 token（来源: saveMemberSign），正在自动签到');
   doSign();
 }
 
