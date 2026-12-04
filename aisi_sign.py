@@ -185,34 +185,13 @@ def sign(force=False):
     if ck_empty(s):
         log("签到跳过：CK 为空；请打开爱思助手 App 或签到页自动抓取 CK")
         return True
-    log("开始签到，CK 抓取时间: %s，来源: %s" %
-        (s.get("capturedAt", "未知"), s.get("capturedFrom", "未知")))
-
-    today_signed = None
-    current_score = None
-    status, raw_info, err = post(s, INFO_URL)
-    if err:
-        log("签到状态查询失败，继续尝试签到: %s" % err)
-    else:
-        log("状态查询 HTTP %s" % status)
-        info = parse_response(raw_info)
-        if info and info.get("code") == 0:
-            info_data = info.get("data") or {}
-            current_score = (info_data.get("scoredata") or {}).get("score")
-            for item in info_data.get("signin") or []:
-                if item.get("today"):
-                    today_signed = True
-                    break
-            if today_signed is None:
-                today_signed = False
-        else:
-            log("状态查询异常，继续尝试签到: %s" % raw_info[:200])
-
-    if today_signed:
-        mark_ok(s)
-        log("今日已签到，无新增积分；当前总积分 %s" %
-            (current_score if current_score is not None else "未知"))
+    if ck_cooling(s) and not force:
+        left = int((s["invalidUntil"] - time.time()) / 60) + 1
+        log("签到跳过：CK 已失效，冷却中（约 %d 分钟）；请重新打开 App 抓取 CK，或用 --force 强制重试" % left)
         return True
+    log("开始签到，body 抓取时间: %s，token 来源: %s，token 更新时间: %s" %
+        (s.get("capturedAt", "未知"), s.get("tokenFrom") or s.get("capturedFrom", "未知"),
+         s.get("tokenUpdatedAt", "未知")))
 
     status, raw, err = post(s, SIGN_URL)
     if err:
@@ -232,10 +211,8 @@ def sign(force=False):
             (d.get("score", 0), d.get("totalscore", 0)))
         return True
     if code == 2:
-        mark_invalid(s, "接口返回 code=2，且状态查询显示今日未签到")
-        log("签到失败：CK 已过期或无效（code=2，状态查询显示今日未签到；CK 来源: %s）；请在 App 内点一次签到后重新抓包" %
-            s.get("capturedFrom", "未知"))
-        return False
+        log("今日已签到或 CK 无效：接口返回 code=2，未新增积分；当前总积分 %s" % d.get("totalscore", 0))
+        return True
     if code == 1:
         msg = str(res.get("message") or "")
         mark_invalid(s, "code=1：" + msg)
