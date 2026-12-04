@@ -5,7 +5,8 @@
  *   1. 只有 usercenter2.i4.cn 的请求（签到页/积分/签到）才会刷新 token
  *   2. checkclient / getAppList 属于其他域名，仅诊断提示，不刷新签到 token
  *   3. 只有 saveMemberSign 请求里的 body 才是签到参数，不会被普通请求覆盖
- *   4. 抓取失败 / body 缺失 / 签到失败：明确通知，不反复重试
+ *   4. 定时任务直接调用签到接口：getSignInPageInfo 会缓存旧状态，不能用来判断是否已签到
+ *   5. App 自己签到被抓到时只保存 CK，不再重复调用签到接口
  *
  * Loon 配置（必须复制到 Loon 配置里，JS 本身不会自动注册规则）：
  * ------------------------------------------------------------------
@@ -202,7 +203,7 @@ function finish() {
   else $done();
 }
 
-// 签到：先查状态，再决定签到；空 CK 直接跳过（已无冷却）
+// 定时签到：直接调用签到接口，不信任 getSignInPageInfo 的 today 标记（实测有缓存）
 function doSign() {
   const s = loadState();
   if (ckEmpty(s)) {
@@ -210,78 +211,53 @@ function doSign() {
     finish();
     return;
   }
+  if (ckCooling(s)) {
+    const mins = Math.ceil((s.invalidUntil - now()) / 60000);
+    notify('爱思助手签到', '签到跳过',
+      'CK 已失效，冷却中（约 ' + mins + ' 分钟），已跳过签到；请重新打开 App 抓取 CK');
+    finish();
+    return;
+  }
   log('开始签到，body 抓取时间:', s.capturedAt || '未知',
     'token 来源:', s.tokenFrom || s.capturedFrom || '未知',
     'token 更新时间:', s.tokenUpdatedAt || '未知');
 
-  let todaySigned = null;
-  let currentScore = null;
-  httpPost({ url: INFO_URL, body: s.body, token: s.token }, (err1, resp1, data1) => {
-    if (err1) {
-      log('签到状态查询失败，继续尝试签到:', err1);
-    } else {
-      const info = parseResponse(data1);
-      if (!info || info.code !== 0) {
-        log('签到状态查询异常，继续尝试签到:', String(data1).slice(0, 200));
-      } else {
-        const infoData = info.data || {};
-        currentScore = (infoData.scoredata || {}).score || null;
-        const list = infoData.signin || [];
-        for (let i = 0; i < list.length; i++) {
-          if (list[i].today) { todaySigned = true; break; }
-        }
-        if (todaySigned === null) todaySigned = false;
-        log('状态查询: code=', info.code, '总积分=', currentScore, '今日已签到=', todaySigned);
-      }
-    }
-
-    if (todaySigned === true) {
-      markOk(s);
-      notify('爱思助手签到', '今日已签到',
-        '今日已签到，无新增积分；当前总积分 ' + (currentScore === null ? '未知' : currentScore));
+  httpPost(s, (err, resp, data) => {
+    if (err) {
+      notify('爱思助手签到', '签到失败', '网络请求异常：' + String(err));
       finish();
       return;
     }
-
-    httpPost(s, (err, resp, data) => {
-      if (err) {
-        notify('爱思助手签到', '签到失败', '网络请求异常：' + String(err));
-        finish();
-        return;
-      }
-      log('HTTP', resp && resp.statusCode, '响应:', String(data).slice(0, 500));
-      const res = parseResponse(data);
-      if (!res) {
-        notify('爱思助手签到', '签到失败', '接口响应解析失败：' + String(data).slice(0, 120));
-        finish();
-        return;
-      }
-      const d = res.data || {};
-      if (res.code === 0) {
-        markOk(s);
-        notify('爱思助手签到', '签到成功',
-          '本次获得积分 ' + (d.score || 0) + '；当前总积分 ' + (d.totalscore || 0));
-      } else if (res.code === 2) {
-        markInvalid(s, '接口返回 code=2，且状态查询显示今日未签到');
-        notify('爱思助手签到', '签到失败',
-          'CK 已过期或无效（code=2，状态查询显示今日未签到；CK 来源: ' +
-          (s.capturedFrom || '未知') + '）；请在 App 内点一次签到后重新抓包');
-      } else if (res.code === 1) {
-        const msg = String(res.message || '');
-        markInvalid(s, 'code=1：' + msg);
-        if (/登录超时|重新登录|token|登录/i.test(msg)) {
-          notify('爱思助手签到', '签到失败',
-            'CK 已过期（' + msg + '）；下次打开爱思助手会自动刷新 token，若仍失败请在 App 内点一次签到');
-        } else {
-          notify('爱思助手签到', '签到失败',
-            '参数异常：' + (msg || 'body 已损坏，请重新抓包'));
-        }
-      } else {
-        notify('爱思助手签到', '签到失败',
-          '接口返回 code=' + res.code + '，原因：' + (res.message || '未知'));
-      }
+    log('HTTP', resp && resp.statusCode, '响应:', String(data).slice(0, 500));
+    const res = parseResponse(data);
+    if (!res) {
+      notify('爱思助手签到', '签到失败', '接口响应解析失败：' + String(data).slice(0, 120));
       finish();
-    });
+      return;
+    }
+    const d = res.data || {};
+    if (res.code === 0) {
+      markOk(s);
+      notify('爱思助手签到', '签到成功',
+        '本次获得积分 ' + (d.score || 0) + '；当前总积分 ' + (d.totalscore || 0));
+    } else if (res.code === 2) {
+      // code=2 可能是今天已签到，也可能是 CK 无效；不标记失效，避免阻塞后续重试
+      notify('爱思助手签到', '今日已签到或 CK 无效',
+        '接口返回 code=2，未新增积分；当前总积分 ' + (d.totalscore || 0));
+    } else if (res.code === 1) {
+      const msg = String(res.message || '');
+      markInvalid(s, 'code=1：' + msg);
+      if (/登录超时|重新登录|token|登录/i.test(msg)) {
+        notify('爱思助手签到', '签到失败',
+          'CK 已过期（' + msg + '）；下次打开爱思助手会自动刷新 token，若仍失败请在 App 内点一次签到');
+      } else {
+        notify('爱思助手签到', '签到失败', '参数异常：' + (msg || 'body 已损坏，请重新抓包'));
+      }
+    } else {
+      notify('爱思助手签到', '签到失败',
+        '接口返回 code=' + res.code + '，原因：' + (res.message || '未知'));
+    }
+    finish();
   });
 }
 
@@ -361,8 +337,7 @@ function captureSession() {
     return;
   }
   notify('爱思助手签到', 'CK 已抓取',
-    '已获取最新签到 body 与 token（来源: saveMemberSign），正在自动签到');
-  doSign();
+    '已获取最新签到 body 与 token（来源: saveMemberSign）；App 已完成本次签到，定时任务将使用此 CK');
 }
 
 if (typeof $request !== 'undefined' && $request) {
